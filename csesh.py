@@ -105,6 +105,22 @@ def require[T](record: JsonObject, key: str, expected: type[T], location: str) -
     return value
 
 
+def record_after_interrupted_write(line: bytes, location: str, error: json.JSONDecodeError) -> JsonObject:
+    # Claude Code sometimes leaves a record cut off mid-write, with the next record appended
+    # on the same line. The cut-off record is lost; the one after it is intact.
+    start = line.find(b'{"', 1)
+    while start != -1:
+        try:
+            record = json.loads(line[start:])
+        except json.JSONDecodeError:
+            start = line.find(b'{"', start + 1)
+            continue
+        if isinstance(record, dict):
+            return record
+        break
+    raise SessionFormatError(f"{location}: malformed JSON") from error
+
+
 def iter_records(path: Path) -> Iterator[tuple[str, JsonObject]]:
     with path.open("rb") as file:
         for line_number, line in enumerate(file, start=1):
@@ -115,7 +131,7 @@ def iter_records(path: Path) -> Iterator[tuple[str, JsonObject]]:
             try:
                 record = json.loads(line)
             except json.JSONDecodeError as error:
-                raise SessionFormatError(f"{location}: malformed JSON") from error
+                record = record_after_interrupted_write(line, location, error)
             if not isinstance(record, dict):
                 raise SessionFormatError(f"{location}: expected a JSON object, got {record!r}")
             yield location, record
